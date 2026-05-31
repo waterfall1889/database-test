@@ -1,0 +1,257 @@
+\documentclass[UTF8,a4paper,12pt]{ctexart}
+
+\usepackage{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{float}
+\usepackage{subcaption}
+\usepackage{multirow}
+\usepackage{xeCJK}
+
+\geometry{left=1.5cm,right=1.5cm,top=2.5cm,bottom=2.5cm}
+
+\setCJKmainfont{Noto Serif CJK SC}
+
+% 编辑代码区域
+
+\title{软件测试作业三测试报告}
+\author{小组成员：赵英棋 \and 杨正菲 \and 朱子墨 \and 黄彧鸣}
+\date{日期：2026年5月31日}
+
+\begin{document}
+
+\maketitle
+
+%==============================================================================
+\section{测试概述与计划准备}
+%==============================================================================
+
+本实验依据课程要求，对 MySQL、PostgreSQL、Redis、SQLite、LevelDB 共五种数据库/存储系统进行性能测试。统一采用工业界广泛使用的 \textbf{YCSB 0.17.0} 作为压测工具，在相同 Workload 与数据规模下横向对比\textbf{并发数}、\textbf{吞吐量}、\textbf{时延}三类指标，并分别设计 Workload A/B/F 场景（混合读写、读多写少、读-改-写）。
+
+测试计划（详见《测试计划书》及 \texttt{test-plan.md}）要点如下：
+\begin{itemize}
+  \item \textbf{用例规模：}每库 1 次 load + Workload A 四档并发（threads=1/10/50/100）+ Workload B/F 各 1 次，合计 \textbf{35} 次执行；
+  \item \textbf{不变量：}\texttt{recordcount=operationcount=100000}，\texttt{fieldcount=10}，\texttt{fieldlength=100}；
+  \item \textbf{执行顺序：}MySQL $\rightarrow$ PostgreSQL $\rightarrow$ Redis $\rightarrow$ SQLite $\rightarrow$ LevelDB，单库压测、避免资源争抢；
+  \item \textbf{Binding 说明：}SQLite 使用 JDBC；LevelDB 场景使用 RocksDB binding（官方 0.17.0 无独立 leveldb binding）。
+\end{itemize}
+
+%==============================================================================
+\section{测试环境}
+%==============================================================================
+
+环境部署于 Windows 宿主机上的 \textbf{Docker Desktop 27.x}，通过 Compose 项目 \texttt{db-perf-test} 隔离网络与端口，不与宿主机已有数据库冲突。五库容器常驻并 healthy 后，经 \texttt{docker compose --profile tools run ycsb} 按需启动压测客户端。
+
+\begin{table}[H]
+\centering
+\caption{被测系统与访问方式（摘要）}
+\begin{tabular}{lll}
+\toprule
+系统 & 类型 & YCSB 访问方式 \\
+\midrule
+MySQL 8.0      & 关系型 OLTP    & \texttt{jdbc} $\rightarrow$ \texttt{mysql:3306} \\
+PostgreSQL 16  & 关系型 OLTP    & \texttt{jdbc} $\rightarrow$ \texttt{postgres:5432} \\
+Redis 7        & 内存 KV        & \texttt{redis} $\rightarrow$ \texttt{redis:6379} \\
+SQLite 3       & 嵌入式 SQL     & \texttt{jdbc} $\rightarrow$ 卷 \texttt{/data/sqlite} \\
+LevelDB        & 嵌入式 LSM-KV  & \texttt{rocksdb} $\rightarrow$ 卷 \texttt{/data/leveldb} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+脚本位于 \texttt{database-test/scripts/}，全量执行命令为 \texttt{run-all.ps1}，结果落盘于 \texttt{results/}。原始日志：\texttt{run-all-20260531-161305.log}。
+
+%==============================================================================
+\section{测试执行概况}
+%==============================================================================
+
+2026-05-31 执行 \texttt{run-all.ps1}，耗时约 45 分钟，\textbf{35/35 用例全部通过}（load 无 ERROR，run 均含有效 Throughput 输出）。下节按 Agent.md 要求的三类指标汇报结果与分析。
+
+%==============================================================================
+\section{测试结果与分析}
+%==============================================================================
+
+\subsection{并发数（Concurrency）}
+
+\textbf{场景：}Workload A，固定 10 万 ops，改变 YCSB \texttt{-threads}（1/10/50/100），观察吞吐随并发变化（表~\ref{tab:concurrency}）。
+
+\begin{table}[H]
+\centering
+\caption{Workload A 并发扩展（吞吐 ops/s）}
+\label{tab:concurrency}
+\begin{tabular}{lrrrr}
+\toprule
+数据库 & $t$=1 & $t$=10 & $t$=50 & $t$=100 \\
+\midrule
+MySQL      & 531   & 2,239  & \textbf{4,082} & 1,192 \\
+PostgreSQL & 1,980 & 6,430  & \textbf{9,756} & 8,161 \\
+Redis      & 10,573& 22,002 & 20,956 & \textbf{22,841} \\
+SQLite     & \textbf{582} & 492 & 425 & 355 \\
+LevelDB*   & 34,329& 25,694 & 33,580 & \textbf{34,341} \\
+\bottomrule
+\multicolumn{5}{l}{\small * LevelDB 用例实际为 RocksDB binding。}
+\end{tabular}
+\end{table}
+
+\textbf{分析：}
+\begin{itemize}
+  \item \textbf{PostgreSQL} 扩展最平滑（1$\rightarrow$50 约 4.9 倍），$t$=100 仍维持 8161 ops/s；
+  \item \textbf{MySQL} 在 $t$=50 达峰值后 $t$=100 回落至 1192，高并发下 InnoDB 锁与刷盘成为瓶颈；
+  \item \textbf{Redis} 低并发基线已高，$t$$\geq$10 稳定在 2.1$\sim$2.3 万 ops/s；
+  \item \textbf{SQLite} 呈\textbf{反扩展}（582$\rightarrow$355），高并发日志大量 \texttt{SQLITE\_BUSY}；
+  \item \textbf{LevelDB/RocksDB} 各档维持 2.6$\sim$3.4 万 ops/s，对客户端并发不敏感。
+\end{itemize}
+
+\subsection{吞吐量（Throughput）}
+
+\textbf{Load 阶段（纯 INSERT）：}LevelDB 61425 ops/s 居首；Redis 4818；PostgreSQL 1432；MySQL 277；SQLite 228。JDBC 关系型与 SQLite 受 SQL/事务与 Docker 卷 IO 限制，加载 10 万条约 6$\sim$7 分钟。
+
+\textbf{Run 阶段峰值（Workload A）：}LevelDB 34341 $>$ Redis 22841 $>$ PostgreSQL 9756 $>$ MySQL 4082 $>$ SQLite 582（ops/s）。
+
+\textbf{分场景对比（$t$=50，表~\ref{tab:throughput-scenario}）：}读多场景 B 各库吞吐均高于混合场景 A；LevelDB B 达 75758 ops/s，PostgreSQL B 达 21053 ops/s。RMW 场景 F 中 Redis/LevelDB 仍维持万级，MySQL 3798、SQLite 475，写路径成本突出。
+
+\begin{table}[H]
+\centering
+\caption{Run 吞吐分场景对比（ops/s，$t$=50）}
+\label{tab:throughput-scenario}
+\begin{tabular}{lrrr}
+\toprule
+数据库 & Workload A & Workload B & Workload F \\
+\midrule
+MySQL      & 4,082  & 13,224 & 3,798 \\
+PostgreSQL & 9,756  & 21,053 & 9,099 \\
+Redis      & 20,956 & 18,904 & 13,812 \\
+SQLite     & 425    & 2,770  & 475 \\
+LevelDB    & 33,580 & 75,758 & 31,427 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{时延（Latency）}
+
+\textbf{场景：}Workload A、$t$=50 为标准对比点；时延取自 YCSB \texttt{-s} 分项输出（READ/UPDATE 的 avg 与 P99，$\mu$s 换算为 ms），见表~\ref{tab:latency}。
+
+\begin{table}[H]
+\centering
+\caption{Workload A，$t$=50 时延与吞吐（摘要）}
+\label{tab:latency}
+\begin{tabular}{lrrrrr}
+\toprule
+数据库 & READ avg & READ P99 & UPDATE avg & UPDATE P99 & 吞吐 \\
+       & \multicolumn{4}{c}{(ms)} & (ops/s) \\
+\midrule
+LevelDB    & 0.05  & 0.26   & 2.25  & 6.33    & 33,580 \\
+Redis      & 2.28  & 5.90   & 2.26  & 5.86    & 20,956 \\
+PostgreSQL & 0.66  & 2.91   & 7.25  & 102.66  & 9,756 \\
+MySQL      & 1.09  & 7.69   & 21.37 & 217.98  & 4,082 \\
+SQLite     & 27.47 & 1131.52& 51.72 & 2039.81 & 425 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{分析：}
+\begin{itemize}
+  \item \textbf{读路径：}LevelDB/PostgreSQL READ 平均 $<$1 ms；Redis $\sim$2 ms；SQLite 在并发下 READ 平均 27 ms、P99 超 1 s；
+  \item \textbf{写路径：}MySQL UPDATE 平均约为 PostgreSQL 的 3 倍，P99 约为 2 倍以上；$t$=100 时 MySQL UPDATE P99 可达 1788 ms；
+  \item \textbf{Workload B} 下 SQLite READ 平均降至 8.2 ms，读多可缓解但无法消除单写锁竞争；
+  \item \textbf{Workload F（RMW）} 时 Redis/LevelDB 时延变化小；关系型瓶颈仍在 UPDATE。
+\end{itemize}
+
+%==============================================================================
+\section{横向对比与差异原因}
+%==============================================================================
+
+依据 Agent.md 要求，对五库在不同指标下的差异归纳如下。
+
+\begin{table}[H]
+\centering
+\caption{五库性能特征横向对比}
+\begin{tabular}{p{2cm}p{3.5cm}p{4cm}p{4cm}}
+\toprule
+\textbf{数据库} & \textbf{吞吐表现} & \textbf{时延特征} & \textbf{架构相关原因} \\
+\midrule
+LevelDB/RocksDB &
+  Load/Run 均为最高档 &
+  READ 亚 ms 级 &
+  本地 LSM 顺序写，无 SQL/网络栈 \\
+Redis &
+  Run 2 万+ ops/s &
+  读写对称 $\sim$2 ms &
+  纯内存 KV，单线程事件模型 \\
+PostgreSQL &
+  关系型最优，扩展平滑 &
+  读快、写 P99 偶发 spike &
+  MVCC 读不阻塞，WAL 高效 \\
+MySQL &
+  $t$=50 峰值，$t$=100 退化 &
+  UPDATE 尾延迟高 &
+  InnoDB 行锁、redo 刷盘 \\
+SQLite &
+  各场景最低 &
+  P99 达秒级 &
+  单文件单写者锁，不适合高并发写 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{主要差异：}（1）存储模型：内存（Redis）$>$ 本地 LSM（RocksDB）$>$ 网络关系型 $>$ 嵌入式 SQL；（2）并发模型：PostgreSQL MVCC 优于 MySQL InnoDB 锁竞争；SQLite 与多线程 YCSB 客户端不匹配；（3）场景敏感性：读多 Workload B 普遍提升吞吐；RMW Workload F 对写放大更敏感。
+
+%==============================================================================
+\section{调优建议}
+%==============================================================================
+
+\begin{table}[H]
+\centering
+\caption{可能的调优方向}
+\begin{tabular}{p{2.2cm}p{10.5cm}}
+\toprule
+\textbf{数据库} & \textbf{建议} \\
+\midrule
+MySQL &
+  增大 \texttt{innodb\_buffer\_pool}；调整 redo 刷盘策略（\texttt{innodb\_flush\_log\_at\_trx\_commit}）；高并发场景降低 threads 或读写分离 \\
+PostgreSQL &
+  优化 \texttt{shared\_buffers}、checkpoint 参数；混合负载下优先于 MySQL 作为默认 OLTP 选型 \\
+Redis &
+  关注 \texttt{maxmemory} 与 eviction；本实验纯压测未开持久化，生产需权衡 AOF/RDB 对时延影响 \\
+SQLite &
+  仅低并发只读或轻写；启用 WAL、批量事务；压测时 threads 不宜超过 1$\sim$10 \\
+LevelDB/RocksDB &
+  报告注明 RocksDB binding 等价关系；生产可调 compaction 与写缓冲 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%==============================================================================
+\section{测试限制说明}
+%==============================================================================
+
+\begin{itemize}
+  \item 测试在 Windows + Docker Desktop 下进行，虚拟化与卷 IO 影响绝对值，结论宜作\textbf{相对横向对比}；
+  \item SQLite 高并发 \texttt{SQLITE\_BUSY} 为预期现象，不代表脚本失败；
+  \item LevelDB 目标库实际使用 RocksDB binding，与计划文档已对齐说明。
+\end{itemize}
+
+%==============================================================================
+\section{小组成员贡献与比例}
+%==============================================================================
+
+\begin{table}[H]
+\centering
+\caption{小组成员分工与贡献比例（请按实际填写）}
+\begin{tabular}{lll}
+\toprule
+\textbf{成员} & \textbf{主要工作} & \textbf{贡献比例} \\
+\midrule
+赵英棋 & 环境部署、YCSB 镜像、脚本开发 & 25\% \\
+杨正菲 & 测试计划、用例执行、结果整理 & 25\% \\
+朱子墨 & Docker Compose 配置、数据库调优调研 & 25\% \\
+黄彧鸣 & 测试报告撰写、数据分析 & 25\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\end{document}

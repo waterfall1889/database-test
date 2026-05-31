@@ -1,0 +1,294 @@
+\documentclass[UTF8,a4paper,12pt]{ctexart}
+
+\usepackage{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{float}
+\usepackage{subcaption}
+\usepackage{multirow}
+\usepackage{xeCJK}
+
+\geometry{left=1.5cm,right=1.5cm,top=2.5cm,bottom=2.5cm}
+
+\setCJKmainfont{Noto Serif CJK SC}
+
+% 编辑代码区域
+
+\title{软件测试作业三测试计划书}
+\author{小组成员：赵英棋 \and 杨正菲 \and 朱子墨 \and 黄彧鸣}
+\date{日期：2026年5月31日}
+
+\begin{document}
+
+\maketitle
+
+\section{实验环境与部署说明}
+
+\subsection{实验工具选择}
+本实验采用docker容器进行测试，选择对于5种常见的数据库系统进行测试，测试工具使用YCSB 0.17.0，统一采用工具使得结论更具有可靠性。
+
+为了防止与宿主机的数据库服务环境出现冲突，本实验的数据库服务均配置在docker内，并重新设计了端口。五种库均通过 YCSB 各 binding 或等价方案压测。
+
+\subsection{测试目标}
+\subsubsection{横向对比}
+在相同 Workload、相同数据规模下，比较五种存储的吞吐量与时延差异。
+\subsubsection{并发扩展}
+观察线程并发参数从小到大变化时，吞吐是否线性扩展、时延如何恶化。
+\subsubsection{场景差异}
+在读任务多（B）、多混合任务（A）、读-改写任务（F）场景下对比各库适用性。
+\subsubsection{原因分析}结合各库架构（InnoDB、WAL、内存 KV、嵌入式锁、LSM 等）解释结果并给出调优思路。
+
+\subsection{数据库选择}
+选择了五类数据库系统，说明如下表所示：
+\begin{table}[H]
+\centering
+\caption{各系统类型及 YCSB 访问方式}
+\begin{tabular}{lll}
+\toprule
+系统 & 类型 & YCSB 访问方式 \\
+\midrule
+MySQL 8.0      & 关系型 OLTP    & \texttt{jdbc -> mysql:3306} \\
+PostgreSQL 16  & 关系型 OLTP    & \texttt{jdbc -> postgres:5432} \\
+Redis 7        & 内存 KV        & \texttt{redis -> redis:6379} \\
+SQLite 3       & 嵌入式 SQL     & \texttt{jdbc -> 卷 /data/sqlite} \\
+LevelDB        & 嵌入式 LSM-KV  & \texttt{rocksdb -> 卷 /data/leveldb} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+经环境验证，YCSB 0.17.0 官方发行版不含独立 sqlite / leveldb binding，本实验采用以下等价方案：
+
+\begin{table}[H]
+\centering
+\caption{SQLite 与 LevelDB 的等价测试方案}
+\begin{tabular}{lll}
+\toprule
+文档原 binding & 实际方案 \\
+\midrule
+sqlite   & jdbc + SQLite JDBC 驱动 \\
+leveldb  & rocksdb binding，数据目录挂载至 /data/leveldb \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%==============================================================================
+% 以下为补充章节（依据 Agent.md、test-plan.md），不改动上文已完成内容
+%==============================================================================
+
+\section{作业要求对照（补充）}
+
+依据 \texttt{database-test/docs/Agent.md}，本计划与课程要求的对应关系如下。
+
+\begin{table}[H]
+\centering
+\caption{作业要求与本计划对应关系}
+\begin{tabular}{p{5.5cm}p{8cm}}
+\toprule
+\textbf{作业要求} & \textbf{本计划对应} \\
+\midrule
+不少于 4 种数据库性能测试 & MySQL、PostgreSQL、Redis、SQLite、LevelDB 共 5 种 \\
+广泛使用的基础测试工具 & 统一 YCSB 0.17.0 \\
+一种工具测多种系统 & 五库均经 YCSB binding 或等价方案 \\
+并发 / 吞吐 / 时延 + 分场景 & 见第~\ref{sec:metrics} 节 \\
+Docker 隔离 & Compose 网络内运行 DB 与 YCSB \\
+测试计划 + 报告 + 脚本 & 本文档 + 测试报告 + \texttt{database-test/scripts/} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{测试范围（补充）}
+
+\subsection{不在测试范围内}
+
+\begin{itemize}
+  \item 宿主机直接安装数据库或 YCSB；
+  \item 多库同时压测（避免争抢 Docker 主机 CPU/IO）；
+  \item 生产级高可用、分片、集群模式；
+  \item 除 YCSB 标准 Workload A/B/F 外的自定义业务负载。
+\end{itemize}
+
+\subsection{部署架构}
+
+\begin{verbatim}
+Windows 宿主机（Docker Desktop 27.x）
+└── db-perf-test（Compose 项目）
+    ├── db_test_net（172.28.0.0/16）
+    │   ├── dbtest-mysql / postgres / redis     ← 常驻，healthy 后压测
+    │   ├── dbtest-sqlite-data / leveldb-data   ← 数据卷占位容器
+    │   └── dbtest-ycsb                         ← profiles: tools，按需 run --rm
+    ├── 命名卷：mysql_data, postgres_data, redis_data,
+    │           sqlite_data, leveldb_data
+    └── 目录：database-test/scripts/、results/
+\end{verbatim}
+
+\subsection{前置条件与统一基准参数}
+
+\begin{table}[H]
+\centering
+\caption{压测前环境检查项}
+\begin{tabular}{ll}
+\toprule
+\textbf{检查项} & \textbf{命令/标准} \\
+\midrule
+Docker 可用 & \texttt{docker compose version} 正常 \\
+五库容器 healthy & \texttt{docker compose ps} 全部为 \texttt{(healthy)} \\
+YCSB 镜像已构建 & \texttt{docker compose --profile tools build ycsb} 成功 \\
+环境变量已配置 & 从 \texttt{.env.example} 复制为 \texttt{.env}，密码不入 Git \\
+JDBC 表已就绪 & MySQL/PostgreSQL 存在 \texttt{usertable} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{YCSB 统一基准参数（正式全量测试）}
+\begin{tabular}{lll}
+\toprule
+\textbf{参数} & \textbf{值} & \textbf{说明} \\
+\midrule
+\texttt{recordcount}     & 100000 & load 阶段预加载记录数 \\
+\texttt{operationcount} & 100000 & run 阶段操作数 \\
+\texttt{fieldcount}      & 10     & 默认字段数 \\
+\texttt{fieldlength}     & 100    & 每字段 100 字节 \\
+\texttt{insertorder}     & hashed & YCSB 默认 \\
+\texttt{-s}               & 开启   & 输出 READ/UPDATE 分项统计 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+对比规则：仅改变 \texttt{-threads} 或 Workload 类型时方可横向比较；禁止同时改变数据规模与并发。
+
+\section{指标与测试场景设计（补充）}
+\label{sec:metrics}
+
+依据 Agent.md 第 8 条，围绕\textbf{并发数}、\textbf{吞吐量}、\textbf{时延}三类指标设计场景如下。
+
+\begin{table}[H]
+\centering
+\caption{三类核心指标与测试场景对应}
+\begin{tabular}{p{2cm}p{4.5cm}p{6.5cm}}
+\toprule
+\textbf{指标} & \textbf{YCSB 参数/输出} & \textbf{测试场景} \\
+\midrule
+并发数 &
+  \texttt{-threads} &
+  Workload A；threads = 1 / 10 / 50 / 100 \\
+吞吐量 &
+  \texttt{[OVERALL] Throughput(ops/sec)} &
+  同上；绘制 threads--ops/s 曲线；Workload B 读多对比 \\
+时延 &
+  Average / P95 / P99 Latency（$\mu$s） &
+  Workload A 或 F，threads=50；READ/UPDATE 分项 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{YCSB Workload 定义与用途}
+\begin{tabular}{clcp{6cm}}
+\toprule
+\textbf{Workload} & \textbf{读写比例} & \textbf{并发} & \textbf{用途} \\
+\midrule
+A & 50\% 读 / 50\% 更新 & 1/10/50/100 & 主对比；并发扩展 \\
+B & 95\% 读 / 5\% 更新  & 50         & 读多写少吞吐对比 \\
+F & 50\% 读 / 50\% RMW   & 50         & 读-改-写时延场景 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{测试流程（补充）}
+
+总体流程：环境检查 $\rightarrow$ 单库准备 $\rightarrow$ load $\rightarrow$ run（多组参数）$\rightarrow$ 保存结果 $\rightarrow$ 下一库。每种数据库独立完成 1 次 load + 多次 run，同一时刻只压一个库。
+
+\begin{table}[H]
+\centering
+\caption{各数据库压测前准备内容}
+\begin{tabular}{p{2.5cm}p{10cm}}
+\toprule
+\textbf{数据库} & \textbf{准备内容} \\
+\midrule
+MySQL / PostgreSQL &
+  库 \texttt{ycsb\_test}、用户 \texttt{ycsb}；执行 \texttt{init-table.sql} 建 \texttt{usertable} \\
+Redis & \texttt{requirepass} 与 \texttt{.env} 一致；关注 \texttt{maxmemory 512mb} \\
+SQLite & 卷 \texttt{/data/sqlite/ycsb\_test.db} 可写；重测前删库并重建表 \\
+LevelDB/RocksDB & 卷 \texttt{/data/leveldb} 可写；重测前清空目录 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+推荐执行顺序：MySQL $\rightarrow$ PostgreSQL $\rightarrow$ Redis $\rightarrow$ SQLite $\rightarrow$ LevelDB/RocksDB。
+
+\section{工具与职责（补充）}
+
+\begin{table}[H]
+\centering
+\caption{各流程步骤所用工具及功能}
+\begin{tabular}{p{2.8cm}p{2.5cm}p{7.5cm}}
+\toprule
+\textbf{流程步骤} & \textbf{工具} & \textbf{功能} \\
+\midrule
+环境编排 & Docker Compose & 启动容器；网络、卷、健康检查 \\
+镜像构建 & Dockerfile（\texttt{YCSB/}） & 编译 YCSB 0.17.0 及各 binding \\
+压测客户端 & YCSB & load/run；输出 Throughput、Latency \\
+关系型 & JDBC binding + 驱动 & MySQL/PostgreSQL/SQLite \\
+KV & Redis / RocksDB binding & Redis 与 LevelDB 等价场景 \\
+脚本 & \texttt{scripts/*.ps1} & 封装命令、检查环境、结果落盘 \\
+结果 & \texttt{results/} & 保存每次 run 完整输出 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{测试用例（补充）}
+
+\subsection{用例矩阵}
+
+\begin{longtable}{llcccp{4cm}}
+\caption{测试用例矩阵（共 35 次 load+run）} \\
+\toprule
+\textbf{用例 ID} & \textbf{数据库} & \textbf{WL} & \textbf{threads} & \textbf{阶段} & \textbf{目的} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{用例 ID} & \textbf{数据库} & \textbf{WL} & \textbf{threads} & \textbf{阶段} & \textbf{目的} \\
+\midrule
+\endhead
+TC-M00--M04 & MySQL & A & --/1/10/50/100 & load/run & 加载 + 并发扩展 \\
+TC-M-B/F & MySQL & B/F & 50 & run & 读多 / RMW \\
+TC-P00--P04 & PostgreSQL & A & --/1/10/50/100 & load/run & 同 MySQL 系列 \\
+TC-P-B/F & PostgreSQL & B/F & 50 & run & 读多 / RMW \\
+TC-R00--R04 & Redis & A & --/1/10/50/100 & load/run & 并发扩展 \\
+TC-R-B/F & Redis & B/F & 50 & run & 读多 / RMW \\
+TC-S00--S04 & SQLite & A & --/1/10/50/100 & load/run & 嵌入式 SQL \\
+TC-S-B/F & SQLite & B/F & 50 & run & 读多 / RMW \\
+TC-L00--L04 & LevelDB & A & --/1/10/50/100 & load/run & RocksDB binding \\
+TC-L-B/F & LevelDB & B/F & 50 & run & 读多 / RMW \\
+\bottomrule
+\end{longtable}
+
+\subsection{通过准则}
+
+load 成功：\texttt{INSERT Return=OK} 数量 = \texttt{recordcount}；run 成功：退出码 0 且含 \texttt{[OVERALL] Throughput(ops/sec)}；结果保存于 \texttt{results/}。
+
+\section{脚本与结果管理（补充）}
+
+\begin{verbatim}
+database-test/scripts/
+├── lib/load-env.ps1, YcsbCommon.ps1
+├── mysql/ postgres/ redis/ sqlite/ leveldb/  （load.ps1, run.ps1, ...）
+├── run-all.ps1          # 全量 35 用例
+└── run-smoke-test.ps1   # 冒烟验证
+\end{verbatim}
+
+执行命令：\texttt{.\textbackslash scripts\textbackslash run-all.ps1}（正式）；\texttt{.\textbackslash scripts\textbackslash run-smoke-test.ps1}（冒烟）。
+
+\section{风险与进度（补充）}
+
+主要风险：Redis 内存 evict、SQLite 写锁竞争、Docker 资源争用、JDBC 未建表、LevelDB 无官方 binding（已用 RocksDB 等价）。进度：环境及脚本已完成；全量 \texttt{run-all.ps1} 已执行；测试报告撰写中。初步分析见 \texttt{database-test/docs/basic-analyze.md}。
+
+\end{document}

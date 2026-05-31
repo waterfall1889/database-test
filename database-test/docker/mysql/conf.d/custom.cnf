@@ -1,0 +1,10 @@
+[mysqld]
+# 性能测试基线：关闭 binlog 可减少 I/O 开销（仅测试环境）
+skip-log-bin
+innodb_buffer_pool_size=512M
+max_connections=500
+character-set-server=utf8mb4
+collation-server=utf8mb4_unicode_ci
+
+[client]
+default-character-set=utf8mb4

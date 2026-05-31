@@ -1,0 +1,196 @@
+# 数据库性能测试 — Docker Compose 编排
+# 用法见《环境配置手册.md》
+# 启动：docker compose up -d
+# 停止：docker compose down
+# 停止并清除数据：docker compose down -v
+
+name: db-perf-test
+
+networks:
+  db_test_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
+
+volumes:
+  mysql_data:
+  postgres_data:
+  redis_data:
+  sqlite_data:
+  leveldb_data:
+
+services:
+  # ------------------------------------------------------------------
+  # MySQL 8 — 关系型 OLTP
+  # ------------------------------------------------------------------
+  mysql:
+    image: mysql:8.0
+    container_name: dbtest-mysql
+    restart: unless-stopped
+    networks:
+      db_test_net:
+        ipv4_address: 172.28.0.10
+    ports:
+      - "${MYSQL_PORT:-3306}:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./docker/mysql/init:/docker-entrypoint-initdb.d:ro
+      - ./docker/mysql/conf.d:/etc/mysql/conf.d:ro
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+
+  # ------------------------------------------------------------------
+  # PostgreSQL 16 — 关系型 OLTP
+  # ------------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: dbtest-postgres
+    restart: unless-stopped
+    networks:
+      db_test_net:
+        ipv4_address: 172.28.0.11
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+
+  # ------------------------------------------------------------------
+  # Redis 7 — 内存 KV / 缓存
+  # ------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    container_name: dbtest-redis
+    restart: unless-stopped
+    networks:
+      db_test_net:
+        ipv4_address: 172.28.0.12
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - redis_data:/data
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - ${REDIS_PASSWORD}
+      - --maxmemory
+      - 512mb
+      - --maxmemory-policy
+      - allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 768M
+
+  # ------------------------------------------------------------------
+  # SQLite 数据卷容器 — 嵌入式关系型（无 TCP 端口）
+  # YCSB sqlite binding 将通过挂载同一 volume 访问 /data/sqlite/ycsb_test.db
+  # ------------------------------------------------------------------
+  sqlite-data:
+    image: alpine:3.19
+    container_name: dbtest-sqlite-data
+    restart: unless-stopped
+    networks:
+      db_test_net:
+        ipv4_address: 172.28.0.20
+    volumes:
+      - sqlite_data:/data/sqlite
+    command:
+      - sh
+      - -c
+      - |
+        mkdir -p /data/sqlite
+        touch /data/sqlite/ycsb_test.db
+        exec tail -f /dev/null
+    healthcheck:
+      test: ["CMD", "test", "-f", "/data/sqlite/ycsb_test.db"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+
+  # ------------------------------------------------------------------
+  # LevelDB 数据卷容器 — 嵌入式 KV（无独立网络服务）
+  # YCSB leveldb binding 将通过挂载同一 volume 访问 /data/leveldb
+  # ------------------------------------------------------------------
+  leveldb-data:
+    image: alpine:3.19
+    container_name: dbtest-leveldb-data
+    restart: unless-stopped
+    networks:
+      db_test_net:
+        ipv4_address: 172.28.0.30
+    volumes:
+      - leveldb_data:/data/leveldb
+    command: ["sh", "-c", "mkdir -p /data/leveldb && exec tail -f /dev/null"]
+    healthcheck:
+      test: ["CMD", "test", "-d", "/data/leveldb"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+
+  # ------------------------------------------------------------------
+  # YCSB — 压测客户端（按需启动，profiles: tools）
+  # 用法：docker compose --profile tools run --rm ycsb <子命令>
+  # ------------------------------------------------------------------
+  ycsb:
+    build: ../YCSB
+    container_name: dbtest-ycsb
+    profiles: ["tools"]
+    networks:
+      - db_test_net
+    volumes:
+      - sqlite_data:/data/sqlite
+      - leveldb_data:/data/leveldb
+      - ./results:/opt/YCSB/results
+      - ./scripts:/opt/YCSB/scripts:ro
+    env_file: .env
+    depends_on:
+      mysql:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    entrypoint: ["bin/ycsb"]
